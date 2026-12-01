@@ -356,6 +356,33 @@ def test_command_support_success():
         report_item.check_command_support(Command.FS_START)
     assert e.value.status_code == fab_constant.ERROR_UNSUPPORTED_COMMAND
 
+    for agent_type in ["DataAgent", "OperationsAgent"]:
+        agent_item = Item(
+            name="agent_name",
+            id="agent_id",
+            parent=workspace,
+            item_type=agent_type,
+        )
+        for command in [
+            Command.FS_CD,
+            Command.FS_EXISTS,
+            Command.FS_OPEN,
+            Command.FS_EXPORT,
+            Command.FS_IMPORT,
+            Command.FS_GET,
+            Command.FS_SET,
+            Command.FS_RM,
+            Command.FS_MKDIR,
+            Command.FS_CP,
+            Command.FS_MV,
+            Command.FS_BULKEXPORT,
+        ]:
+            assert agent_item.check_command_support(command)
+
+        with pytest.raises(FabricCLIError) as e:
+            agent_item.check_command_support(Command.FS_START)
+        assert e.value.status_code == fab_constant.ERROR_UNSUPPORTED_COMMAND
+
 
 def test_create_virtual_item_container_success():
     tenant = Tenant(name="tenant_name", id="0000")
@@ -669,6 +696,57 @@ class TestBuildPayload:
         item = _make_item("SemanticModel")
         with pytest.raises(FabricCLIError):
             resolve_definition_format(item.item_type, "UnknownFormat")
+
+    def test_payload_agent_items_nested_definition_success(self, tmp_path):
+        """DataAgent and OperationsAgent build default-format definition payloads."""
+        from fabric_cli.utils.fab_item_util import resolve_definition_format
+
+        # DataAgent definition has nested Files/Config/{draft,published} directories
+        da_dir = tmp_path / "da"
+        (da_dir / "Files" / "Config" / "draft").mkdir(parents=True)
+        (da_dir / "Files" / "Config" / "published").mkdir(parents=True)
+        (da_dir / "Files" / "Config" / "draft" / "agent.json").write_text("{}")
+        (da_dir / "Files" / "Config" / "published" / "agent.json").write_text("{}")
+        (da_dir / ".platform").write_text("{}")
+
+        data_agent = _make_item("dataagent")
+        assert data_agent.item_type == ItemType.DATA_AGENT
+        da_fmt = resolve_definition_format(data_agent.item_type, None)
+        assert da_fmt == ""
+        da_payload = get_payload_for_item_type(str(da_dir), data_agent, da_fmt)
+        assert da_payload["type"] == "DataAgent"
+        assert "format" not in da_payload["definition"]
+        da_paths = {p["path"] for p in da_payload["definition"]["parts"]}
+        assert da_paths == {
+            ".platform",
+            "Files/Config/draft/agent.json",
+            "Files/Config/published/agent.json",
+        }
+
+        # OperationsAgent definition has Configurations.json and .platform
+        oa_dir = tmp_path / "oa"
+        oa_dir.mkdir()
+        (oa_dir / "Configurations.json").write_text("{}")
+        (oa_dir / ".platform").write_text("{}")
+
+        ops_agent = _make_item("operationsagent")
+        assert ops_agent.item_type == ItemType.OPERATIONS_AGENT
+        oa_fmt = resolve_definition_format(ops_agent.item_type, None)
+        assert oa_fmt == ""
+        oa_payload = get_payload_for_item_type(str(oa_dir), ops_agent, oa_fmt)
+        assert oa_payload["type"] == "OperationsAgent"
+        assert "format" not in oa_payload["definition"]
+        oa_paths = {p["path"] for p in oa_payload["definition"]["parts"]}
+        assert oa_paths == {".platform", "Configurations.json"}
+
+    def test_agent_items_invalid_format_raises_error_failure(self):
+        """DataAgent and OperationsAgent reject explicit --format arguments."""
+        from fabric_cli.utils.fab_item_util import resolve_definition_format
+
+        for item_type in (ItemType.DATA_AGENT, ItemType.OPERATIONS_AGENT):
+            with pytest.raises(FabricCLIError) as exc_info:
+                resolve_definition_format(item_type, ".json")
+            assert exc_info.value.status_code == fab_constant.ERROR_INVALID_INPUT
 
 
 def test_create_folder_success():
